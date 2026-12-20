@@ -95,6 +95,14 @@ def es_categorica(variable: str) -> bool:
 # --------------------------------------------------------------------------- datos
 
 
+def sql_variables(variables: list[str] | None = None) -> str:
+    """Columnas del modelo (limpias y derivadas) para un SELECT sobre los préstamos."""
+    return ", ".join(
+        f"{_LIMPIEZA.get(c) or DERIVADAS.get(c) or _q(c)} AS {_q(c)}"
+        for c in (variables or variables_candidatas())
+    )
+
+
 def sql_base(origen: Path | str = LOANS_DEV_PARQUET) -> str:
     """Muestra de la PD 12m con su partición.
 
@@ -103,9 +111,6 @@ def sql_base(origen: Path | str = LOANS_DEV_PARQUET) -> str:
     no depende del orden de las filas en el archivo.
     """
     ruta = str(origen).replace("'", "''")
-    cols = ", ".join(
-        f"{_LIMPIEZA.get(c) or DERIVADAS.get(c) or _q(c)} AS {_q(c)}" for c in variables_candidatas()
-    )
     return f"""
         SELECT id, issue_d, cosecha, grade, CAST({TARGET} AS TINYINT) AS {TARGET},
             CASE WHEN issue_d >= DATE '{INICIO_OOT}' THEN 'oot'
@@ -114,7 +119,7 @@ def sql_base(origen: Path | str = LOANS_DEV_PARQUET) -> str:
                       <= {PROPORCION_TRAIN} * COUNT(*) OVER (
                           PARTITION BY issue_d >= DATE '{INICIO_OOT}', {TARGET})
                  THEN 'train' ELSE 'test' END AS muestra,
-            {cols}
+            {sql_variables()}
         FROM read_parquet('{ruta}')
         WHERE observado_12m AND issue_d BETWEEN DATE '{INICIO_DESARROLLO}' AND DATE '{FIN_OOT}'
     """
