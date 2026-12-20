@@ -110,6 +110,29 @@ def test_modelo_guardar_cargar_y_predecir(binnings, datos, tmp_path: Path):
     np.testing.assert_allclose(m2.predecir(datos), p)
 
 
+def test_recalibracion_iguala_la_tasa_y_conserva_el_orden(binnings, datos):
+    coef = {"fico_medio": -0.9, "dti": -0.8}
+    m = M.ModeloPD(-2.5, coef, {v: binnings[v] for v in coef}, {"recalibrado": False})
+    p, objetivo = m.predecir(datos), 0.15
+    ajuste = M.ajuste_intercepto(p, objetivo)
+    m2 = m.recalibrar(ajuste, ventana="prueba")
+    p2 = m2.predecir(datos)
+
+    assert p2.mean() == pytest.approx(objetivo, abs=1e-8)
+    np.testing.assert_allclose(p2, M.desplazar_pd(p, ajuste))
+    assert M.discriminacion(datos.y, p2)["auc"] == pytest.approx(M.discriminacion(datos.y, p)["auc"], abs=1e-12)
+    assert m2.info == {"recalibrado": True, "ajuste_intercepto": ajuste, "ventana": "prueba"}
+    assert m.intercepto == -2.5 and m.info == {"recalibrado": False}  # el original no cambia
+
+
+def test_ajuste_intercepto_casos_borde():
+    p = np.array([0.01, 0.05, 0.2])
+    assert M.ajuste_intercepto(p, p.mean()) == pytest.approx(0, abs=1e-8)
+    assert M.ajuste_intercepto(p, 0.02) < 0 < M.ajuste_intercepto(p, 0.3)
+    with pytest.raises(ValueError):
+        M.ajuste_intercepto(p, 0)
+
+
 def test_psi():
     assert M.psi([10, 20, 70], [100, 200, 700]) == pytest.approx(0)
     assert M.psi([50, 50], [80, 20]) > 0.25

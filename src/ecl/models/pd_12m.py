@@ -11,6 +11,8 @@ El módulo cubre el ciclo completo del modelo base:
    esperado o no significativas.
 5. ``ModeloPD``: binning y coeficientes en un JSON legible; para predecir no hace
    falta ``optbinning``.
+6. ``ajuste_intercepto`` y ``ModeloPD.recalibrar``: llevan el nivel de la PD a una
+   tasa objetivo sin cambiar el orden.
 
 Convención del WOE: ``ln(% de no default / % de default)``. Un WOE más alto indica
 menos riesgo, así que en la logística todos los coeficientes tienen que ser
@@ -34,6 +36,7 @@ from ecl.data.columns import CATEGORICAS, ORIGINACION
 
 BASE_PD12M_PARQUET = DATA_PROCESSED / "pd12m_base.parquet"
 MODELO_PD12M_JSON = DATA_PROCESSED / "pd12m_modelo.json"
+MODELO_PD12M_PIT_JSON = DATA_PROCESSED / "pd12m_modelo_pit.json"
 
 TARGET = "default_12m"
 INICIO_DESARROLLO = date(2012, 1, 1)
@@ -285,6 +288,29 @@ def ajustar_logistica(woe: pd.DataFrame, y, p_max: float = 0.01):
     raise ValueError("Ninguna variable quedó en el modelo")
 
 
+# ------------------------------------------------------------------- recalibración
+
+
+def desplazar_pd(pd_est, ajuste: float) -> np.ndarray:
+    """Suma ``ajuste`` al log-odds de cada PD."""
+    p = np.asarray(pd_est, dtype=np.float64)
+    return 1 / (1 + (1 - p) / p * np.exp(-ajuste))
+
+
+def ajuste_intercepto(pd_est, objetivo: float) -> float:
+    """Desplazamiento del intercepto que lleva la PD media a ``objetivo``.
+
+    Es la calibración *in the large*: un solo parámetro, igual para todos los préstamos,
+    así que el orden y el Gini no cambian. No tiene fórmula cerrada porque el promedio de
+    las PD no es lineal en el intercepto; como es creciente, la raíz es única.
+    """
+    from scipy.optimize import brentq
+
+    if not 0 < objetivo < 1:
+        raise ValueError("La tasa objetivo tiene que estar entre 0 y 1")
+    return float(brentq(lambda a: desplazar_pd(pd_est, a).mean() - objetivo, -10, 10, xtol=1e-10))
+
+
 # -------------------------------------------------------------------------- modelo
 
 
@@ -308,6 +334,11 @@ class ModeloPD:
     def predecir(self, df: pd.DataFrame) -> np.ndarray:
         """PD a 12 meses a partir de las variables originales."""
         return 1 / (1 + np.exp(-self.log_odds(df)))
+
+    def recalibrar(self, ajuste: float, **info) -> ModeloPD:
+        """Copia del modelo con el intercepto desplazado. El original no cambia."""
+        return ModeloPD(self.intercepto + ajuste, dict(self.coeficientes), self.binnings,
+                        {**self.info, "recalibrado": True, "ajuste_intercepto": ajuste, **info})
 
     def guardar(self, ruta: Path | str = MODELO_PD12M_JSON) -> Path:
         ruta = Path(ruta)
