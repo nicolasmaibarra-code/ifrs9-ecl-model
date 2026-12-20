@@ -137,3 +137,47 @@ def test_el_glm_recupera_hazards_conocidos():
     assert (d.hd / d.hd0)[ok].between(0.93, 1.07).all()
     ok = p.hp0 > 0
     assert (p.hp / p.hp0)[ok].between(0.97, 1.03).all()
+
+
+def test_perfil_factor():
+    np.testing.assert_allclose(L.perfil_factor(1.3, 1.3, 60), 1.3)
+    p = L.perfil_factor(1.3, 0.9, 60)
+    assert (p[:12] == 1.3).all() and (p[35:] == 0.9).all()
+    assert p[11] == 1.3 and p[35] == 0.9  # t = 12 y t = 36
+    assert p[23] == pytest.approx(1.3 - 0.4 * 12 / 24)
+    assert (np.diff(p) <= 0).all()
+    assert (L.perfil_factor(1.0, 1.5, 40, meses_pit=6, mes_reversion=18)[[5, 17]] == [1.0, 1.5]).all()
+    with pytest.raises(ValueError):
+        L.perfil_factor(1, 1, 10, meses_pit=20, mes_reversion=12)
+
+
+def _hazards_sinteticos():
+    filas = []
+    for decil, nivel in ((1, 0.003), (2, 0.008)):
+        t = np.arange(1, 37)
+        filas.append(pd.DataFrame({"plazo": 36, "decil": decil, "t": t,
+                                   "hd": np.where(t < 5, 0, nivel), "hp": np.full(36, 0.02)}))
+    h = pd.concat(filas, ignore_index=True)
+    idx = pd.MultiIndex.from_tuples([(36, 1), (36, 2)])
+    return h, pd.Series([0.03, 0.08], idx), pd.Series([0.025, 0.06], idx)
+
+
+def test_la_reversion_no_cambia_la_pd_12m():
+    h, pd12, pd12_lp = _hazards_sinteticos()
+    sin, con = L.escalar_pit(h, pd12), L.escalar_pit(h, pd12, pd12_lp)
+    np.testing.assert_allclose(con[con.t == 12].pd_acumulada, pd12.to_numpy())
+    np.testing.assert_allclose(con[con.t <= 12].pd_acumulada, sin[sin.t <= 12].pd_acumulada)
+    assert (con[con.t == 36].pd_acumulada.to_numpy() < sin[sin.t == 36].pd_acumulada.to_numpy()).all()
+    assert (sin.factor == sin.factor_lp).all()
+
+
+def test_pd_condicional_con_reversion():
+    h, pd12, pd12_lp = _hazards_sinteticos()
+    h = L.escalar_pit(h, pd12, pd12_lp)
+    g = h[h.decil == 2]
+    # Desde la originación, el tiempo calendario coincide con la antigüedad
+    np.testing.assert_allclose(L.pd_condicional_segmento(h, 36, 2, 0), g.pd_marginal)
+    # Con antigüedad, el primer año hacia adelante va con factor PIT pleno
+    k, a = g.factor.iloc[0], 20
+    esperado = L.pd_condicional(g.hd.to_numpy() * k, g.hp.to_numpy(), a, 12)
+    np.testing.assert_allclose(L.pd_condicional_segmento(h, 36, 2, a, 12), esperado)
