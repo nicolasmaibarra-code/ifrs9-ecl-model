@@ -4,6 +4,9 @@ data/interim/*
 data/processed/*
 !data/**/.gitkeep
 
+# Salidas generadas por la ingesta
+reports/schema_check.csv
+
 # Credenciales
 kaggle.json
 .env

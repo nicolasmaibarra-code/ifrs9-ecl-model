@@ -1,9 +1,8 @@
 """Descarga del dataset de Lending Club desde Kaggle con ``kagglehub``.
 
-Requiere credenciales de Kaggle: el archivo ``kaggle.json`` (en Windows,
-``C:\\Users\\<usuario>\\.kaggle\\kaggle.json``) o las variables de entorno
-``KAGGLE_USERNAME`` y ``KAGGLE_KEY``. En Colab se pueden cargar desde los
-*secrets* del notebook.
+Requiere un token de Kaggle en ``~/.kaggle/access_token`` o en la variable de
+entorno ``KAGGLE_API_TOKEN`` (también sirve el ``kaggle.json`` del formato
+anterior). Ver la sección "Credenciales de Kaggle" del README.
 
 Uso::
 

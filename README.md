@@ -55,10 +55,19 @@ ifrs9-ecl-model/
 
 ### 1. Credenciales de Kaggle
 
-En [kaggle.com/settings](https://www.kaggle.com/settings), sección API, "Create New Token". Descarga un `kaggle.json`:
+En [kaggle.com/settings/api](https://www.kaggle.com/settings/api), "Create New Token" muestra un código. kagglehub lo lee de cualquiera de estos lugares ([documentación](https://github.com/Kaggle/kagglehub#authenticate)):
 
-- Windows: copiarlo a `C:\Users\<usuario>\.kaggle\kaggle.json`.
-- Colab: cargar `KAGGLE_USERNAME` y `KAGGLE_KEY` como *secrets* y exportarlos como variables de entorno.
+- Archivo `~/.kaggle/access_token` (en Windows, `C:\Users\<usuario>\.kaggle\access_token`, sin extensión). Desde PowerShell:
+
+  ```powershell
+  New-Item -ItemType Directory -Force "$HOME\.kaggle" | Out-Null
+  Set-Content -NoNewline -Path "$HOME\.kaggle\access_token" -Value "TU_TOKEN"
+  ```
+
+- Variable de entorno `KAGGLE_API_TOKEN`, o un *secret* de Colab con ese nombre.
+- Formato anterior: "Create Legacy API Key" descarga un `kaggle.json`, que va en `~/.kaggle/kaggle.json`.
+
+Con 8 GB de RAM la ingesta completa anda con `--memory-limit 4GB` y tarda un par de minutos.
 
 ### 2. Instalar e ingerir
 
@@ -66,7 +75,7 @@ En [kaggle.com/settings](https://www.kaggle.com/settings), sección API, "Create
 git clone https://github.com/nicolasmaibarra-code/ifrs9-ecl-model.git
 cd ifrs9-ecl-model
 pip install -e ".[modelado,dev]"
-python -m ecl.data.build_parquet --memory-limit 6GB
+python -m ecl.data.build_parquet --memory-limit 4GB
 ```
 
 La primera vez descarga el dataset (más de 1 GB) y escribe `data/interim/loans.parquet` y `reports/schema_check.csv`. Si ya tenés el CSV descargado: `python -m ecl.data.build_parquet --csv ruta/al/accepted_2007_to_2018Q4.csv.gz`.
