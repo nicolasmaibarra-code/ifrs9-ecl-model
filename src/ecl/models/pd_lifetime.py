@@ -10,7 +10,8 @@ riesgo y plazo, y arma con ellas la estructura temporal de la PD.
 3. ``ajustar_hazards``: suavizado con un GLM binomial y splines.
 4. ``estructura_temporal``: supervivencia, PD marginal y PD acumulada.
 5. ``factor_pit``: escala los hazards de default para que la PD acumulada a 12 meses coincida
-   con la PD 12m del segmento.
+   con la PD 12m del segmento. Hay dos factores por segmento: el point-in-time y el de
+   largo plazo, y ``perfil_factor`` pasa de uno al otro (reversión).
 6. ``pd_condicional``: PD futura de un préstamo que ya sobrevivió ``edad`` meses.
 
 Convención: los vectores de hazards empiezan en ``t = 1`` (posición 0) y llegan hasta el plazo.
@@ -35,6 +36,14 @@ CORTES_JSON = DATA_PROCESSED / "pd_lifetime_cortes.json"
 
 INICIO = date(2012, 1, 1)
 PLAZOS = (36, 60)
+
+# Reversión del factor PIT al de largo plazo (decisión de Nico, 20/12/2026): PIT pleno los
+# primeros 12 meses y transición lineal hasta el mes 36.
+MESES_PIT = 12
+MES_REVERSION = 36
+
+# Período del promedio largo: las cosechas con 12 meses observados, como en el notebook 02.
+FIN_LARGO_PLAZO = date(2018, 3, 1)
 
 # Un Fully Paid cuyo último pago cae a un mes o menos del vencimiento terminó a término: la
 # última cuota suele acreditarse antes o redondearse en el pago anterior.
@@ -212,7 +221,35 @@ def factor_pit(hd, hp, pd_objetivo: float, meses: int = 12) -> float:
     return float(brentq(brecha, 0, tope, xtol=1e-12))
 
 
-def pd_condicional(hd, hp, edad: int, horizonte: int | None = None, meses_sin_default: int = 0) -> np.ndarray:
+def perfil_factor(f_pit: float, f_lp: float, meses: int, meses_pit: int = MESES_PIT,
+                  mes_reversion: int = MES_REVERSION) -> np.ndarray:
+    """Factor sobre ``h_d`` para los meses ``1..meses``.
+
+    Vale ``f_pit`` hasta ``meses_pit``, ``f_lp`` desde ``mes_reversion`` y se interpola
+    linealmente en el medio.
+    """
+    if not 0 <= meses_pit < mes_reversion:
+        raise ValueError("Tiene que ser 0 <= meses_pit < mes_reversion")
+    return np.interp(np.arange(1, meses + 1), [meses_pit, mes_reversion], [f_pit, f_lp])
+
+
+def ajuste_largo_plazo(con: duckdb.DuckDBPyConnection, eventos: str) -> tuple[float, float]:
+    """Desplazamiento de intercepto que lleva la PD 12m PIT al promedio largo.
+
+    Misma calibración *in the large* del notebook 02 (``ajuste_intercepto``), con objetivo
+    igual a la tasa de default a 12 meses de todas las cosechas observadas entre 2012-01 y
+    2018-03. Devuelve ``(ajuste, tasa objetivo)``; el ajuste es relativo al modelo PIT.
+    """
+    from ecl.models.pd_12m import ajuste_intercepto
+
+    d = con.execute(f"""SELECT pd12, CAST(default_12m AS INTEGER) AS y FROM {eventos}
+                        WHERE observado_12m AND issue_d <= DATE '{FIN_LARGO_PLAZO}'""").df()
+    tasa = float(d.y.mean())
+    return ajuste_intercepto(d.pd12, tasa), tasa
+
+
+def pd_condicional(hd, hp, edad: int, horizonte: int | None = None, meses_sin_default: int = 0,
+                   factor=None) -> np.ndarray:
     """PD marginal futura de un préstamo vivo con ``edad`` meses en libros.
 
     El elemento ``k - 1`` es ``S(edad + k - 1) / S(edad) · h_d(edad + k)``, hasta el plazo
@@ -221,26 +258,47 @@ def pd_condicional(hd, hp, edad: int, horizonte: int | None = None, meses_sin_de
     ``meses_sin_default`` anula el hazard de default en los primeros meses. Sirve para un
     préstamo **al día**: como el default se fecha 5 meses después del último pago, no puede
     ocurrir antes; los defaults de esos meses salen de los que ya están en mora.
+
+    ``factor`` multiplica ``h_d`` mes a mes **desde la fecha de evaluación** (el elemento
+    ``k - 1`` corresponde al mes ``k`` hacia adelante), porque lo que revierte es la
+    situación económica actual y no la antigüedad del préstamo.
     """
     if edad < 0:
         raise ValueError("La edad no puede ser negativa")
     hd, hp = np.array(hd, dtype=float)[edad:], np.asarray(hp, dtype=float)[edad:]
+    if factor is not None:
+        hd *= np.asarray(factor, dtype=float)[: len(hd)]
     hd[:meses_sin_default] = 0
     return estructura_temporal(hd, hp).pd_marginal.to_numpy()[:horizonte]
 
 
-def escalar_pit(hazards: pd.DataFrame, pd12: pd.Series) -> pd.DataFrame:
-    """Agrega ``factor``, ``hd_pit`` y la estructura temporal de cada segmento.
+def escalar_pit(hazards: pd.DataFrame, pd12: pd.Series, pd12_lp: pd.Series | None = None,
+                meses_pit: int = MESES_PIT, mes_reversion: int = MES_REVERSION) -> pd.DataFrame:
+    """Agrega los factores, ``hd_pit`` y la estructura temporal de cada segmento.
 
-    ``pd12`` es la PD 12m media, indexada por ``(plazo, decil)``.
+    ``pd12`` y ``pd12_lp`` son la PD 12m media PIT y de largo plazo, indexadas por
+    ``(plazo, decil)``. ``factor`` es el factor PIT y ``factor_lp`` el de largo plazo;
+    ``hd_pit`` aplica el perfil de reversión con el mes contado desde la originación.
+    Sin ``pd12_lp`` el factor PIT dura toda la vida.
     """
     partes = []
     for (plazo, decil), g in hazards.groupby(["plazo", "decil"]):
         g = g.sort_values("t").reset_index(drop=True)
         k = factor_pit(g.hd, g.hp, pd12[(plazo, decil)])
-        e = estructura_temporal(g.hd * k, g.hp)
-        partes.append(g.assign(factor=k, hd_pit=g.hd * k, **e.drop(columns="t")))
+        k_lp = k if pd12_lp is None else factor_pit(g.hd, g.hp, pd12_lp[(plazo, decil)])
+        hd = g.hd * perfil_factor(k, k_lp, len(g), meses_pit, mes_reversion)
+        e = estructura_temporal(hd, g.hp)
+        partes.append(g.assign(factor=k, factor_lp=k_lp, hd_pit=hd, **e.drop(columns="t")))
     return pd.concat(partes, ignore_index=True)
+
+
+def pd_condicional_segmento(hazards: pd.DataFrame, plazo: int, decil: int, edad: int,
+                            horizonte: int | None = None, meses_sin_default: int = 0,
+                            meses_pit: int = MESES_PIT, mes_reversion: int = MES_REVERSION) -> np.ndarray:
+    """PD marginal futura de un préstamo del segmento, con la reversión en tiempo calendario."""
+    g = hazards[(hazards.plazo == plazo) & (hazards.decil == decil)].sort_values("t")
+    perfil = perfil_factor(g.factor.iloc[0], g.factor_lp.iloc[0], plazo, meses_pit, mes_reversion)
+    return pd_condicional(g.hd.to_numpy(), g.hp.to_numpy(), edad, horizonte, meses_sin_default, perfil)
 
 
 def vectores(hazards: pd.DataFrame, plazo: int, decil: int, escala_pit: bool = True) -> tuple[np.ndarray, np.ndarray]:
