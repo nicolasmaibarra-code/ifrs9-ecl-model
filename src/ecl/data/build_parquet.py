@@ -122,6 +122,10 @@ def construir_parquet(
     destino.parent.mkdir(parents=True, exist_ok=True)
 
     con = duckdb.connect()
+    # Sin esto DuckDB acumula filas en memoria para respetar el orden del CSV y,
+    # con 7 GB de RAM, el COPY del archivo completo falla por falta de memoria.
+    # El orden no importa: cada préstamo tiene un id único.
+    con.execute("SET preserve_insertion_order = false")
     if memory_limit:
         con.execute(f"SET memory_limit = '{memory_limit}'")
 
