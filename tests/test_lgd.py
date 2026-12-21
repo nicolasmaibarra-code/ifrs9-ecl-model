@@ -102,3 +102,23 @@ def test_base_desde_parquet(tmp_path: Path):
     assert d.loc["viejo", "completa"] and d.loc["viejo", "muestra"] == "desarrollo"
     assert not d.loc["reciente", "completa"] and d.loc["reciente", "muestra"] == "incompleta"
     assert d.loc["reciente", "lgd"] == 1
+
+
+def test_recalibracion_ponderada_por_ead(tmp_path: Path):
+    d = _sinteticos()
+    m = G.ModeloLGD.ajustar(d, ["dti", "grade"])
+    p = m.predecir(d)
+    objetivo = 0.9
+    ajuste = G.ajuste_intercepto(p, objetivo, d.ead)
+    pit = m.recalibrar(ajuste, ventana="prueba")
+    q = pit.predecir(d)
+    assert np.average(q, weights=d.ead) == pytest.approx(objetivo, abs=1e-8)
+    assert (np.argsort(p, kind="stable") == np.argsort(q, kind="stable")).all()  # el orden no cambia
+    assert ((q > 0) & (q < 1)).all()
+    np.testing.assert_allclose(m.predecir(d), p)  # el original queda igual
+    assert pit.info["ajuste_intercepto"] == ajuste and "recalibrado" not in m.info
+    np.testing.assert_allclose(G.ModeloLGD.cargar(pit.guardar(tmp_path / "pit.json")).predecir(d), q)
+    # Si el objetivo ya es la media ponderada, no hay nada que ajustar
+    assert G.ajuste_intercepto(p, np.average(p, weights=d.ead), d.ead) == pytest.approx(0, abs=1e-8)
+    with pytest.raises(ValueError):
+        G.ajuste_intercepto(p, 1.0, d.ead)
