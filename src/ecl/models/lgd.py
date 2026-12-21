@@ -8,7 +8,11 @@
    ``[0, 1]`` (Papke y Wooldridge, 1996). Estima bien la media aunque la LGD no sea
    binomial, siempre que se usen errores robustos.
 
-Decisión de Nico (20/12/2026): el modelo de LGD es el fractional logit.
+5. ``ajuste_intercepto`` y ``ModeloLGD.recalibrar``: llevan la LGD media ponderada por EAD
+   a un nivel objetivo sin cambiar el orden.
+
+Decisiones de Nico: el modelo es el fractional logit (20/12/2026) y se lleva al nivel de las
+cosechas 2015-2016, con el mismo criterio point-in-time de la PD (21/12/2026).
 """
 
 from __future__ import annotations
@@ -24,10 +28,12 @@ import pandas as pd
 
 from ecl.config import DATA_PROCESSED
 from ecl.data.cohortes import LOANS_DEV_PARQUET, obtener_fecha_reporte
-from ecl.models.pd_12m import CATEGORICAS, sql_variables, variables_candidatas
+from ecl.models.pd_12m import CATEGORICAS, desplazar_pd, sql_variables, variables_candidatas
 
 BASE_LGD_PARQUET = DATA_PROCESSED / "lgd_base.parquet"
 MODELO_LGD_JSON = DATA_PROCESSED / "lgd_modelo.json"
+# Llevado al nivel reciente (point-in-time). Es el que usa la ECL.
+MODELO_LGD_PIT_JSON = DATA_PROCESSED / "lgd_modelo_pit.json"
 
 INICIO = date(2012, 1, 1)
 # Los 40 préstamos en estado "Default" todavía no tienen el proceso de recupero cerrado.
@@ -189,6 +195,19 @@ def ajustar_fractional_logit(y, x: pd.DataFrame, pesos=None):
     return sm.GLM(y, x, family=sm.families.Binomial(), freq_weights=pesos).fit(cov_type="HC1")
 
 
+def ajuste_intercepto(lgd_est, objetivo: float, pesos=None) -> float:
+    """Desplazamiento del intercepto que lleva la LGD media a ``objetivo``.
+
+    Es la misma calibración *in the large* de la PD (``pd_12m.ajuste_intercepto``), con la
+    media ponderada por ``pesos`` (la EAD), porque la pérdida se mide en dinero.
+    """
+    from scipy.optimize import brentq
+
+    if not 0 < objetivo < 1:
+        raise ValueError("La LGD objetivo tiene que estar entre 0 y 1")
+    return float(brentq(lambda a: np.average(desplazar_pd(lgd_est, a), weights=pesos) - objetivo, -10, 10, xtol=1e-10))
+
+
 @dataclass
 class ModeloLGD:
     coeficientes: dict[str, float]
@@ -208,6 +227,11 @@ class ModeloLGD:
     def predecir(self, df: pd.DataFrame) -> np.ndarray:
         x = disenio(df, self.preparadores)[list(self.coeficientes)]
         return 1 / (1 + np.exp(-(x.to_numpy() @ np.array(list(self.coeficientes.values())))))
+
+    def recalibrar(self, ajuste: float, **info) -> ModeloLGD:
+        """Copia del modelo con el intercepto desplazado. El original no cambia."""
+        coef = {**self.coeficientes, "constante": self.coeficientes["constante"] + ajuste}
+        return ModeloLGD(coef, self.preparadores, {**self.info, "recalibrado": True, "ajuste_intercepto": ajuste, **info})
 
     def guardar(self, ruta: Path | str = MODELO_LGD_JSON) -> Path:
         ruta = Path(ruta)
