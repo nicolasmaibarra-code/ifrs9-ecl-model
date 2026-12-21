@@ -13,9 +13,11 @@ exposición futura es el saldo de capital, que baja con el sistema francés.
 marginal del mes ``t`` es la probabilidad de llegar a ``t`` sin haber caído ni cancelado, y caer
 ahí. Si se prepagó, ese mes no aporta PD. Bajar además la EAD contaría el prepago dos veces.
 
-**Cuotas impagas.** El default se fecha 5 meses después del último pago, así que quien cae en
-el mes ``t`` ya dejó de pagar 4 cuotas y su saldo es más alto que el del cronograma. La
-columna ``ead`` sigue el cronograma y ``ead_con_impagas`` corrige ese desfase.
+**Cuotas impagas (decisión de Nico, 21/12/2026).** El default se fecha 5 meses después del
+último pago, así que quien cae en el mes ``t`` ya dejó de pagar 4 cuotas y debe más que lo que
+dice el cronograma. La LGD se midió sobre esa deuda. Por eso el caso base, la columna ``ead``
+que consume la ECL, tiene 4 cuotas impagas. ``ead_cronograma`` supone que se pagan todas y
+queda como sensibilidad.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from ecl.data.cohortes import LOANS_DEV_PARQUET, MESES_HASTA_DEFAULT, obtener_fe
 PRESTAMOS_EAD_PARQUET = DATA_PROCESSED / "ead_prestamos.parquet"
 PERFIL_EAD_PARQUET = DATA_PROCESSED / "ead_perfil.parquet"
 
-# Cuotas vencidas al momento del default, sin contar la del propio mes.
+# Cuotas vencidas al momento del default, sin contar la del propio mes. Es el caso base.
 CUOTAS_IMPAGAS = MESES_HASTA_DEFAULT - 1
 
 
@@ -64,13 +66,13 @@ def saldo(saldo_inicial, tasa_mensual, cuota, t, adelanto: float = 0.0) -> np.nd
     return np.where(s < 0.01, 0.0, s)
 
 
-def perfil(saldo_inicial: float, tasa_mensual: float, cuota: float, meses: int, cuotas_impagas: int = 0,
+def perfil(saldo_inicial: float, tasa_mensual: float, cuota: float, meses: int, cuotas_impagas: int = CUOTAS_IMPAGAS,
            interes_devengado: bool = False, adelanto: float = 0.0) -> np.ndarray:
     """EAD de los meses futuros ``1..meses`` de un préstamo.
 
-    ``EAD_t`` es el saldo al inicio del mes ``t``, o sea después de ``t - 1`` cuotas. Con
-    ``cuotas_impagas = k`` es el saldo después de ``t - 1 - k`` cuotas (el saldo actual en los
-    primeros ``k + 1`` meses). ``interes_devengado`` suma un mes de intereses.
+    ``EAD_t`` es el saldo después de ``t - 1 - k`` cuotas, con ``k = cuotas_impagas``: el saldo
+    actual en los primeros ``k + 1`` meses. Con ``cuotas_impagas=0`` es el cronograma puro, el
+    saldo al inicio del mes ``t``. ``interes_devengado`` suma un mes de intereses.
     """
     pagadas = np.maximum(np.arange(meses) - cuotas_impagas, 0)
     s = saldo(saldo_inicial, tasa_mensual, cuota, pagadas, adelanto)
@@ -129,19 +131,19 @@ def sql_perfil(prestamos: Path | str = PRESTAMOS_EAD_PARQUET, adelanto: float = 
                cuotas_impagas: int = CUOTAS_IMPAGAS) -> str:
     """Una fila por préstamo con saldo y mes futuro ``t``, hasta el plazo remanente.
 
-    ``ead`` es el saldo del cronograma al inicio del mes. ``ead_con_impagas``, el saldo si el
-    default llega después de ``cuotas_impagas`` cuotas sin pagar. Los meses en que las dos son
-    0 (el préstamo se canceló antes del plazo) no se incluyen.
+    ``ead`` es el caso base: el saldo si el default llega después de ``cuotas_impagas`` cuotas
+    sin pagar. ``ead_cronograma`` es el saldo con todas las cuotas pagas (sensibilidad), nunca
+    mayor. Los meses con ``ead`` 0 (el préstamo se canceló antes del plazo) no se incluyen.
     """
     ruta = str(prestamos).replace("'", "''")
     return f"""
         SELECT * FROM (
             SELECT id, CAST(m.t AS SMALLINT) AS t, CAST(mob + m.t AS SMALLINT) AS mob,
-                   CAST({sql_saldo("(m.t - 1)", adelanto)} AS FLOAT) AS ead,
-                   CAST({sql_saldo(f"GREATEST(m.t - 1 - {cuotas_impagas}, 0)", adelanto)} AS FLOAT) AS ead_con_impagas
+                   CAST({sql_saldo(f"GREATEST(m.t - 1 - {cuotas_impagas}, 0)", adelanto)} AS FLOAT) AS ead,
+                   CAST({sql_saldo("(m.t - 1)", adelanto)} AS FLOAT) AS ead_cronograma
             FROM read_parquet('{ruta}') p JOIN range(1, 61) m(t) ON m.t <= p.remanente
             WHERE NOT saldo_cero
-        ) WHERE (ead > 0 OR ead_con_impagas > 0)
+        ) WHERE ead > 0
     """
 
 
