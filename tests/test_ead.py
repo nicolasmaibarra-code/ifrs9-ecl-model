@@ -33,21 +33,24 @@ def test_tasa_cero():
 
 def test_perfil_corta_cuando_se_cancela_antes():
     # Quedan 24 meses de plazo, pero con prepagos previos la cuota lo cancela en 5
-    p = E.perfil(500, 0.01, 110, 24)
+    p = E.perfil(500, 0.01, 110, 24, cuotas_impagas=0)
     assert p[0] == 500 and (np.diff(p[:5]) < 0).all()
     assert (p[:5] > 0).all() and (p[5:] == 0).all()
     assert (p >= 0).all()
+    base = E.perfil(500, 0.01, 110, 24)  # con 4 impagas, se cancela 4 meses después
+    assert (base[:9] > 0).all() and (base[9:] == 0).all()
 
 
 def test_perfil_opciones():
     c = float(E.cuota_francesa(1000, 0.02, 12))
+    cronograma = E.perfil(1000, 0.02, c, 12, cuotas_impagas=0)
+    assert len(cronograma) == 12 and cronograma[0] == 1000
+    # El caso base son las 4 cuotas impagas: último pago + 5 meses
     base = E.perfil(1000, 0.02, c, 12)
-    assert len(base) == 12 and base[0] == 1000
+    assert E.CUOTAS_IMPAGAS == 4 and (base[:5] == 1000).all()
+    np.testing.assert_allclose(base[4:], cronograma[:8])
     np.testing.assert_allclose(E.perfil(1000, 0.02, c, 12, interes_devengado=True), base * 1.02)
-    impagas = E.perfil(1000, 0.02, c, 12, cuotas_impagas=4)
-    assert (impagas[:5] == 1000).all()
-    np.testing.assert_allclose(impagas[4:], base[:8])
-    assert (E.perfil(1000, 0.02, c, 12, adelanto=0.01)[1:] < base[1:]).all()
+    assert (E.perfil(1000, 0.02, c, 12, adelanto=0.01)[5:] < base[5:]).all()
 
 
 def test_tasa_adelanto():
@@ -92,16 +95,16 @@ def test_prestamos(cartera):
 def test_perfil_sql_igual_a_python(cartera):
     p, per = cartera
     assert "saldo_cero" not in set(per.id)
-    assert (per.ead >= 0).all() and (per.ead_con_impagas >= per.ead).all()
+    assert (per.ead >= 0).all() and (per.ead >= per.ead_cronograma).all()
     assert (per[per.t == 1].set_index("id").ead - p[~p.saldo_cero].out_prncp).abs().max() < 1e-3
     for i, g in per.sort_values("t").groupby("id"):
         x = p.loc[i]
-        for col, k in (("ead", 0), ("ead_con_impagas", E.CUOTAS_IMPAGAS)):
+        for col, k in (("ead", E.CUOTAS_IMPAGAS), ("ead_cronograma", 0)):
             np.testing.assert_allclose(g[col], E.perfil(x.out_prncp, x.tasa, x.cuota, x.remanente, k)[: len(g)], rtol=1e-5, atol=0.011)
     assert (per[per.id == "vencido"].t == 1).all()
     adelantado = per[per.id == "adelantado"]
-    assert (adelantado.ead > 0).sum() == 4  # 1000 / 332: se cancela en la cuarta cuota
-    assert adelantado.t.max() < p.remanente["adelantado"]
+    assert (adelantado.ead_cronograma > 0).sum() == 4  # 1000 / 332: se cancela en la cuarta cuota
+    assert adelantado.t.max() == 8 < p.remanente["adelantado"]
 
 
 def test_perfil_sql_con_adelanto(cartera, tmp_path: Path):
