@@ -3,8 +3,8 @@
 Reglas, en orden de prioridad:
 
 - **Stage 3**: Late (31-120 days) o Default.
-- **Stage 2**: SICR cuantitativo, más de 30 días de mora (backstop, IFRS 9 5.5.11) o plan de
-  pagos especial (*hardship*) activo.
+- **Stage 2**: SICR cuantitativo, más de 30 días de mora (backstop, IFRS 9 5.5.11), plan de
+  pagos especial (*hardship*) activo o mora de 16 a 30 días.
 - **Stage 1**: el resto.
 
 **SICR cuantitativo** (decisión de Nico, 21/12/2026): la PD lifetime anualizada actual es al
@@ -15,11 +15,20 @@ préstamo, a su antigüedad actual. La de originación usa el riesgo estimado al
 actual, el de hoy. Así el cociente no se mueve solo porque el préstamo envejeció.
 
 **Riesgo actual.** Lo único que se conoce de cada deudor después de originar es su FICO actual.
-Hay tres formas de llevarlo a la PD y cuál usar es una decisión abierta:
+Hay tres formas de llevarlo a la PD:
 
 - ``reemplazo``: poner el FICO actual en el modelo de originación.
 - ``delta_originacion`` y ``delta_mora``: desplazar los hazards de default en log-odds según
   cuánto cambió el FICO, con una pendiente estimada al originar o con la mora temprana.
+
+**Decisiones de Nico (22/12/2026):**
+
+- El stage final (columnas ``stage``, ``motivo`` y ``pd_actual``) usa ``delta_mora``. Su límite es
+  que la pendiente se calibró con mora de 1 a 30 días, no con default. Los otros dos métodos
+  quedan como sensibilidad.
+- Los préstamos con 16 a 30 días de mora van completos a Stage 2 (``ESTADOS_STAGE_2``). Su tasa
+  aproximada de incobrables es de 78 %, muy por encima de su PD. Grace (1 a 15 días) sigue la
+  regla general.
 """
 
 from __future__ import annotations
@@ -42,10 +51,13 @@ RATIO_SICR = 2.0
 PISO_SICR = 0.005
 DIAS_BACKSTOP = 30
 METODOS = ("reemplazo", "delta_originacion", "delta_mora")
+METODO_FINAL = "delta_mora"
 
 # Días de mora mínimos de cada estado: el dataset trae el tramo, no los días.
 DIAS_MORA_MINIMOS = {"Current": 0, "In Grace Period": 1, "Late (16-30 days)": 16, "Late (31-120 days)": 31, "Default": 121}
 MORA_TEMPRANA = ("In Grace Period", "Late (16-30 days)")
+# Estados que van completos a Stage 2, aunque no cumplan el SICR.
+ESTADOS_STAGE_2 = ("Late (16-30 days)",)
 
 _GRILLA = np.arange(-80, 81) / 10  # desplazamientos en log-odds
 
@@ -179,11 +191,11 @@ def es_sicr(pd_actual, pd_orig, ratio: float = RATIO_SICR, piso: float = PISO_SI
     return (a >= ratio * o - tol) & (a - o >= piso - tol)
 
 
-def asignar_stage(estado, sicr, hardship_activo, estados_stage_2: Iterable[str] = ()) -> pd.DataFrame:
+def asignar_stage(estado, sicr, hardship_activo, estados_stage_2: Iterable[str] = ESTADOS_STAGE_2) -> pd.DataFrame:
     """Stage y motivo de cada préstamo. Cada uno recibe un solo motivo, el primero que aplica.
 
-    ``estados_stage_2`` fuerza estados completos a Stage 2, por ejemplo ``MORA_TEMPRANA``. Por
-    defecto está vacío: esos préstamos siguen la regla general.
+    ``estados_stage_2`` fuerza estados completos a Stage 2. Por defecto es 16-30 días de mora;
+    con ``()`` todos siguen la regla general.
     """
     e = pd.Series(np.asarray(estado, dtype=object))
     dias = e.map(DIAS_MORA_MINIMOS)
@@ -191,16 +203,19 @@ def asignar_stage(estado, sicr, hardship_activo, estados_stage_2: Iterable[str] 
         raise ValueError(f"Estados sin regla: {sorted(e[dias.isna()].astype(str).unique())}")
     condiciones = [e.isin(ESTADOS_STAGE_3), np.asarray(sicr, dtype=bool), dias > DIAS_BACKSTOP,
                    np.asarray(hardship_activo, dtype=bool), e.isin(tuple(estados_stage_2))]
-    motivo = np.select(condiciones, ["mora o default", "SICR", "backstop 30 días", "hardship", "estado forzado"], "sin aumento")
+    motivo = np.select(condiciones, ["mora o default", "SICR", "backstop 30 días", "hardship", "mora 16-30 días"], "sin aumento")
     stage = np.select([motivo == "mora o default", motivo != "sin aumento"], [3, 2], 1).astype(np.int8)
     return pd.DataFrame({"stage": stage, "motivo": motivo}, index=estado.index if isinstance(estado, pd.Series) else None)
 
 
 def calcular_staging(cartera: pd.DataFrame, hazards: pd.DataFrame, modelo: ModeloPD, cortes, pendientes: dict[str, float],
-                     ratio: float = RATIO_SICR, piso: float = PISO_SICR, estados_stage_2: Iterable[str] = ()) -> pd.DataFrame:
+                     ratio: float = RATIO_SICR, piso: float = PISO_SICR,
+                     estados_stage_2: Iterable[str] = ESTADOS_STAGE_2) -> pd.DataFrame:
     """Agrega ``pd_orig`` y, por método, ``pd_actual_*``, ``stage_*`` y ``motivo_*``.
 
-    ``pendientes`` tiene la pendiente por punto de FICO de ``delta_originacion`` y ``delta_mora``.
+    ``pd_actual``, ``stage`` y ``motivo`` son los del método final (``METODO_FINAL``); los demás
+    quedan como sensibilidad. ``pendientes`` tiene la pendiente por punto de FICO de
+    ``delta_originacion`` y ``delta_mora``.
     """
     c = cartera.copy()
     c["pd_orig"] = pd_anualizada(hazards, c.plazo, c.decil, c.edad)
@@ -211,6 +226,8 @@ def calcular_staging(cartera: pd.DataFrame, hazards: pd.DataFrame, modelo: Model
             p = pd_anualizada(hazards, c.plazo, c.decil, c.edad, pendientes[m] * c.delta_fico)
         s = asignar_stage(c.estado, es_sicr(p, c.pd_orig, ratio, piso), c.hardship_activo, estados_stage_2)
         c[f"pd_actual_{m}"], c[f"stage_{m}"], c[f"motivo_{m}"] = p, s.stage, s.motivo
+    for col in ("pd_actual", "stage", "motivo"):
+        c[col] = c[f"{col}_{METODO_FINAL}"]
     return c
 
 
