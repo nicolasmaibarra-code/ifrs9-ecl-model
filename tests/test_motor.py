@@ -120,3 +120,27 @@ def test_tabla_desplazada(hazards):
     for edad in (13, 20):
         g = d[(d.desplazamiento > 0.5) & (d.decil == 1) & (d.edad == edad) & (d.meses_sin_default == 0)]
         assert g.sin_escenario.sum() == pytest.approx(T.pd_remanente(hazards, 36, 1, edad, 0.7)[0])
+
+
+def test_stage_3_con_cura():
+    assert E.ecl_prestamo(PD, EAD, 0.01, 0.9, 3, ead_actual=1000, pd_stage_3=0.8) == pytest.approx(720)
+    with pytest.raises(ValueError):
+        E.ecl_prestamo(PD, EAD, 0.01, 0.9, 3, pd_stage_3=1.2)
+    cartera = pd.DataFrame({"id": [1, 2], "stage": [3, 3], "out_prncp": [1000.0, 500.0]})
+    s = pd.DataFrame({"id": [1, 2], "s12_ponderado_ead": 0.0, "svida_ponderado_ead": 0.0})
+    np.testing.assert_allclose(E.ecl_cartera(cartera, s, 0.9, pd_stage_3=[0.8, 1.0]), [720, 450])
+    np.testing.assert_allclose(E.ecl_cartera(cartera, s, 0.9), [900, 450])
+
+
+def test_tasa_charge_off():
+    # flujo de 100 charge offs por cohorte; la cohorte 2 ya dio 20 y tiene 100 en mora: 80 %
+    co = pd.DataFrame({"meses": [0, 1, 2, 3, 4, 5, 6], "charge_off": [5, 10, 20, 30, 60, 99, 100],
+                       "mora_31_120": [50, 60, 90, 60, 45, 1, 0], "mora_temprana": [200, 150, 10, 0, 0, 0, 0]})
+    t = E.tasa_charge_off(co, 100.0).set_index("tramo")
+    assert t.tasa["2"] == pytest.approx(0.8)
+    assert t.tasa["3"] == pytest.approx(70 / 60 if 70 / 60 <= 1 else 1.0)
+    assert t.tasa["4+"] == pytest.approx(40 / 45)  # solo la cohorte 4, no las cerradas
+    assert t.tasa["0-1"] == t.tasa["2"] and t.tasa.between(0, 1).all()
+    p = E.pd_stage_3(["Late (31-120 days)"] * 5 + ["Default"], [0, 2, 3, 7, np.nan, 2], t.reset_index())
+    np.testing.assert_allclose(p, [0.8, 0.8, 1.0, 40 / 45, 1.0, 1.0])
+    assert list(E.meses_desde_ultimo_pago(["2019-01-01", "2018-11-01"], "2019-03-01")) == [2, 4]
