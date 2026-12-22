@@ -37,8 +37,8 @@ def test_reglas_y_prioridad():
         ("Current", False, True, 2, "hardship"),
         ("Current", True, True, 2, "SICR"),  # un solo motivo
         ("In Grace Period", False, False, 1, "sin aumento"),
-        ("Late (16-30 days)", False, False, 1, "sin aumento"),
-        ("Late (16-30 days)", True, False, 2, "SICR"),
+        ("Late (16-30 days)", False, False, 2, "mora 16-30 días"),
+        ("Late (16-30 days)", True, False, 2, "SICR"),  # el SICR va primero
         ("Late (31-120 days)", True, True, 3, "mora o default"),  # Stage 3 tiene prioridad
         ("Default", False, False, 3, "mora o default"),
     ], columns=["estado", "sicr", "hardship", "stage", "motivo"], index=range(10, 19))
@@ -51,14 +51,20 @@ def test_backstop_no_duplica(monkeypatch):
     # En estos datos más de 30 días ya es Stage 3. Si esa regla se achica, actúa el backstop.
     estado = ["Late (31-120 days)", "Late (31-120 days)", "Late (16-30 days)", "Default"]
     assert (S.asignar_stage(estado, [False] * 4, [False] * 4).motivo != "backstop 30 días").all()
+    # 16-30 días va a Stage 2 por su propia regla, no por el backstop
+    assert S.asignar_stage(["Late (16-30 days)"], [False], [False]).motivo.tolist() == ["mora 16-30 días"]
     monkeypatch.setattr(S, "ESTADOS_STAGE_3", ("Default",))
-    r = S.asignar_stage(estado, [False, True, False, False], [False] * 4)
+    r = S.asignar_stage(estado, [False, True, False, False], [False] * 4, ())
     assert r.stage.tolist() == [2, 2, 1, 3]
     assert r.motivo.tolist() == ["backstop 30 días", "SICR", "sin aumento", "mora o default"]
 
 
 def test_estados_forzados_y_desconocidos():
     e = ["Current", "In Grace Period", "Late (16-30 days)", "Default"]
+    # Caso base (decisión de Nico, 22/12/2026): 16-30 días a Stage 2 y Grace por la regla general
+    assert S.ESTADOS_STAGE_2 == ("Late (16-30 days)",) and S.METODO_FINAL == "delta_mora"
+    assert S.asignar_stage(e, [False] * 4, [False] * 4).stage.tolist() == [1, 1, 2, 3]
+    assert S.asignar_stage(e, [False] * 4, [False] * 4, ()).stage.tolist() == [1, 1, 1, 3]
     assert S.asignar_stage(e, [False] * 4, [False] * 4, S.MORA_TEMPRANA).stage.tolist() == [1, 2, 2, 3]
     with pytest.raises(ValueError):
         S.asignar_stage(["Fully Paid"], [False], [False])
@@ -117,6 +123,9 @@ def test_staging_completo(hazards, tmp_path: Path):
     assert r.loc["igual", ["pd_actual_reemplazo", "pd_actual_delta_mora"]].tolist() == pytest.approx([r.pd_orig["igual"]] * 2)
     assert r.stage_delta_mora.to_dict() == {"igual": 1, "cae": 2, "sin_dato": 1, "vencido": 3, "default": 3, "hardship": 2}
     assert r.stage_delta_originacion["cae"] == 1 and r.stage_reemplazo["cae"] == 1
+    # El stage final es el del método de mora temprana
+    assert (r.stage == r.stage_delta_mora).all() and (r.motivo == r.motivo_delta_mora).all()
+    assert np.allclose(r.pd_actual, r.pd_actual_delta_mora)
     assert len(pd.read_parquet(S.guardar_staging(con, r.reset_index(), tmp_path / "s.parquet"))) == 6
 
 
