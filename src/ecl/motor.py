@@ -20,9 +20,9 @@ Stage 1 suma los meses ``t <= 12`` (o hasta el vencimiento); Stage 2, toda la vi
 
 Stage 3: ``ECL = P(charge off) · EAD actual · LGD`` sin factor de descuento.
 
-- **Decisión (Nico, 22/12/2026): tasa de cura.** Para los préstamos con 31-120 días de mora,
-  ``P(charge off)`` se estima con flujos de mora por meses desde el último pago
-  (``tasa_charge_off``). Los préstamos en Default quedan con 1. PD = 1 para todos queda como
+- **Decisión (Nico, 22/12/2026): Stage 3 con cura.** Para los préstamos con 31-120 días de mora,
+  la PD es ``P(charge off | 31-120)``, estimada con flujos de mora por meses desde el último pago
+  (``tasa_charge_off``). La **tasa de cura** es su complemento, ``1 - P(charge off)``. Los préstamos en Default quedan con 1. PD = 1 para todos queda como
   sensibilidad.
 
 - La EAD actual es el saldo de capital. Esos préstamos ya no pagan, así que el saldo incluye el
@@ -246,7 +246,7 @@ def resumen(df: pd.DataFrame, por: str, columnas_ecl: Iterable[str] = ("ecl_pond
     return g
 
 
-# ------------------------------------------------------------- cura en Stage 3
+# --------------------------------------- P(charge off) y cura en Stage 3
 
 
 def meses_desde_ultimo_pago(ultimo_pago, fecha_reporte) -> np.ndarray:
@@ -256,7 +256,8 @@ def meses_desde_ultimo_pago(ultimo_pago, fecha_reporte) -> np.ndarray:
 
 
 def tasa_charge_off(cohortes: pd.DataFrame, flujo: float, tramos=((None, 1), (2, 2), (3, 3), (4, None))) -> pd.DataFrame:
-    """Probabilidad de terminar en charge off de los préstamos en 31-120 días, por meses desde el último pago.
+    """P(charge off | 31-120): probabilidad de terminar en charge off de los préstamos en 31-120 días,
+    por meses desde el último pago. La tasa de cura es ``1 - tasa``.
 
     ``cohortes`` tiene, por meses ``m`` desde el último pago (columna ``meses``): ``charge_off``
     (ya dados de baja de esa cohorte), ``mora_31_120`` y ``mora_temprana`` (gracia y 16-30 días).
