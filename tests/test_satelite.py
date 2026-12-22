@@ -57,6 +57,16 @@ def test_variantes():
         F.multiplicador(1.2, 0.9, f, 60, "otra")
 
 
+def test_reemplazo_es_la_variante_final(hazards):
+    assert F.VARIANTE_FINAL == "reemplazo"
+    # sin escenario: nivel PIT durante el horizonte, sin reversión, y después el nivel largo
+    m = F.multiplicador(1.2, 0.9, np.ones(36), 60)
+    np.testing.assert_allclose(m[:36], 1.2)
+    np.testing.assert_allclose(m[36:], 0.9)
+    np.testing.assert_allclose(F.pd_escenario(hazards, 36, 5, 0, np.ones(36)),
+                               F.pd_escenario(hazards, 36, 5, 0, np.ones(36), "reemplazo"))
+
+
 def test_monotonia_y_ponderacion(hazards, escenarios):
     f = F.factores_mensuales(escenarios, 0.14, 4.0)
     for v in F.VARIANTES:
@@ -75,6 +85,7 @@ def test_tabla_escenarios(hazards, escenarios):
     f = F.factores_mensuales(escenarios, 0.14, 4.0)
     t = F.tabla_escenarios(hazards[hazards.decil == 1], f)
     assert set(t.escenario) == {"base", "adverso", "severo", "ponderado"} and set(t.variante) == set(F.VARIANTES)
+    assert (t.por_defecto == (t.variante == "reemplazo")).all() and t.por_defecto.mean() == pytest.approx(0.5)
     # una fila por mes remanente en cada combinación
     assert len(t) == sum(36 - e for e in range(36)) * 2 * 2 * 4
     g = t[(t.edad == 0) & (t.variante == "multiplicativo") & (t.meses_sin_default == 0)].pivot(index="k", columns="escenario", values="pd_marginal")

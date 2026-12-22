@@ -13,12 +13,14 @@
 Escenarios (decisión de Nico, 22/12/2026): los supervisores de la Fed de febrero de 2019,
 ponderados 60 % base, 30 % adverso y 10 % severamente adverso.
 
-**Convivencia con el factor PIT y la reversión** (decisión abierta):
+**Convivencia con el factor PIT y la reversión** (decisión de Nico, 22/12/2026: ``reemplazo``):
 
-- ``multiplicativo``: el factor del escenario se aplica encima del perfil PIT con reversión.
-  Mantiene la decisión de revertir al nivel largo en el mes 36.
-- ``reemplazo``: durante el horizonte, el escenario reemplaza a la reversión (factor PIT fijo por
-  el escenario). Después del horizonte, nivel largo.
+- ``reemplazo`` (la variante final): durante el horizonte de 36 meses la PD es el nivel PIT por el
+  factor del escenario, sin la reversión lineal de ``pd_lifetime``; desde el mes 37, el nivel largo.
+  El factor se mide contra el desempleo de la ventana PIT, así que el escenario ya describe cómo se
+  aparta la economía de esas condiciones; revertir además contaría el regreso al promedio dos veces.
+- ``multiplicativo`` (sensibilidad): el factor del escenario se aplica encima del perfil PIT con
+  reversión.
 
 El horizonte de los escenarios después de la fecha de reporte (2019Q2 a 2022Q1) son 36 meses,
 justo donde termina la reversión.
@@ -42,7 +44,8 @@ ESCENARIOS_PD_PARQUET = DATA_PROCESSED / "escenarios_pd.parquet"
 SATELITE_JSON = DATA_PROCESSED / "satelite.json"
 
 PESOS = {"base": 0.6, "adverso": 0.3, "severo": 0.1}
-VARIANTES = ("multiplicativo", "reemplazo")
+VARIANTE_FINAL = "reemplazo"
+VARIANTES = (VARIANTE_FINAL, "multiplicativo")
 DESEMPLEO = "Unemployment rate"
 
 # Trimestres de originación de la PD 12m PIT (notebook 02): 2017-04 a 2018-03.
@@ -154,7 +157,7 @@ def factores_mensuales(escenarios: pd.DataFrame, beta: float, u_cal: float, mese
                         index=pd.RangeIndex(1, meses + 1, name="k")).assign(trimestre=trim)
 
 
-def multiplicador(f_pit: float, f_lp: float, factor_esc, meses: int, variante: str = "multiplicativo") -> np.ndarray:
+def multiplicador(f_pit: float, f_lp: float, factor_esc, meses: int, variante: str = VARIANTE_FINAL) -> np.ndarray:
     """Multiplicador del hazard de default en los meses futuros ``1..meses``.
 
     ``factor_esc`` (meses ``1..n``) actúa sobre las odds. Acá se aplica como multiplicador del
@@ -172,7 +175,7 @@ def multiplicador(f_pit: float, f_lp: float, factor_esc, meses: int, variante: s
     raise ValueError(f"Variante desconocida: {variante}")
 
 
-def pd_escenario(hazards: pd.DataFrame, plazo: int, decil: int, edad: int, factor_esc, variante: str = "multiplicativo",
+def pd_escenario(hazards: pd.DataFrame, plazo: int, decil: int, edad: int, factor_esc, variante: str = VARIANTE_FINAL,
                  meses_sin_default: int = 0) -> np.ndarray:
     """PD marginal futura de un préstamo del segmento con ``edad`` meses, bajo un escenario.
 
@@ -199,6 +202,9 @@ def tabla_escenarios(hazards: pd.DataFrame, factores: pd.DataFrame, pesos: dict[
                      variantes=VARIANTES, meses_sin_default=(0, 4)) -> pd.DataFrame:
     """PD marginal por segmento, antigüedad, mes futuro, escenario y variante.
 
+    ``por_defecto`` marca las filas de ``VARIANTE_FINAL``, las que lee el motor de ECL; las otras
+    variantes quedan como sensibilidad.
+
     ``meses_sin_default`` 4 es la de los préstamos al día (notebook 03); 0, la del resto.
     """
     filas = []
@@ -213,6 +219,7 @@ def tabla_escenarios(hazards: pd.DataFrame, factores: pd.DataFrame, pesos: dict[
                         filas.append(pd.DataFrame({"plazo": plazo, "decil": decil, "edad": edad, "variante": v, "meses_sin_default": msd,
                                                    "escenario": n, "k": k, "pd_marginal": p}))
     t = pd.concat(filas, ignore_index=True)
+    t["por_defecto"] = t.variante == VARIANTE_FINAL
     for c in ("plazo", "decil", "edad", "meses_sin_default", "k"):
         t[c] = t[c].astype(np.int16)
     return t
