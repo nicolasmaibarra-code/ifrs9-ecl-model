@@ -1,117 +1,183 @@
 # Pérdida esperada (ECL) bajo IFRS 9 — Lending Club
 
-Modelo de pérdida crediticia esperada según la sección 5.5 de IFRS 9 sobre la cartera completa de Lending Club (2,26 M préstamos de consumo, 2007 a 2018Q4). Arma la cadena completa que usa un área de riesgo de crédito para calcular provisiones: staging con criterio SICR, PD a 12 meses y lifetime, LGD, EAD, ajuste forward-looking con escenarios macro y el motor que calcula la ECL descontada y ponderada por escenario.
+Un modelo completo de **pérdida crediticia esperada** según la sección 5.5 de IFRS 9, construido sobre 2,26 millones de préstamos de consumo de Lending Club (2007 a 2018). Cubre la cadena entera que usa un área de riesgo de crédito para calcular provisiones:
+
+- staging con criterio SICR;
+- PD a 12 meses y lifetime;
+- LGD;
+- EAD;
+- ajuste forward-looking con escenarios macro;
+- motor que calcula la ECL descontada y ponderada por escenario;
+- validación con semáforo y registro de riesgos de modelo.
 
 $$
-\text{ECL} = \sum_{s} w_s \sum_{t=1}^{T} PD^{marg}_{t,s} \cdot LGD_{t,s} \cdot EAD_t \cdot (1 + EIR)^{-t}
+\text{ECL} = \sum_{s} w_s \sum_{t=1}^{T} PD^{marg}_{t,s} \cdot LGD \cdot EAD_t \cdot (1 + r)^{-t}
 $$
 
-con $T = 12$ meses en Stage 1 y el plazo remanente en Stages 2 y 3.
+$T$ es 12 meses en Stage 1 y el plazo remanente en Stage 2. En Stage 3, la ECL es la probabilidad de charge off por el saldo y por la LGD.
 
-> Estado: en construcción. Esta versión trae la estructura del repo y la ingesta de datos.
+La estructura es la misma que la del pricing actuarial frecuencia-severidad: la PD es la frecuencia, LGD × EAD es la severidad y la ECL, la prima pura de la cartera.
 
-## Alcance
+## Resultado principal
 
-| Incluye | No incluye |
-| --- | --- |
-| Staging 1/2/3 con SICR cuantitativo (cambio de PD lifetime) y backstop de 30 días | Capital regulatorio Basilea / IRB y RWA |
-| PD 12m (scorecard WOE + logística) y PD lifetime (hazard en tiempo discreto) | Stress test regulatorio completo |
-| LGD realizada sobre préstamos charged off | Evaluación individual de Stage 3 y activos POCI |
-| EAD por amortización contractual con ajuste por prepago | Modificaciones contractuales y reject inference |
-| Forward-looking con tres escenarios ponderados | Overlays de gestión (solo se mencionan) |
+ECL a marzo de 2019, con escenarios de la Fed de febrero de 2019 ponderados 60/30/10:
 
-## Etapas
+| Stage | Préstamos | Saldo (USD M) | ECL (USD M) | Cobertura |
+|---|---|---|---|---|
+| 1 | 796.728 | 8.510,5 | 462,1 | 5,43 % |
+| 2 | 89.695 | 755,2 | 212,0 | 28,07 % |
+| 3 | 21.481 | 244,6 | 196,2 | 80,20 % |
+| **Total** | **907.904** | **9.510,4** | **870,3** | **9,15 %** |
 
-1. Datos y definición de default — ingesta, diccionario de columnas, cohortes y censura.
-2. PD 12 meses — scorecard WOE/IV, validación out-of-time, calibración.
-3. PD lifetime — estructura temporal de PD marginal con prepago como riesgo competidor.
-4. LGD — recuperos post charge-off.
-5. EAD — saldo contractual por anuidad.
-6. Staging y SICR.
-7. Forward-looking — modelo satélite contra desempleo y escenarios.
-8. Motor ECL — por préstamo, por stage y por escenario.
-9. Validación y documentación.
+| Escenario | Base | Adverso | Severamente adverso | Ponderado |
+|---|---|---|---|---|
+| ECL (USD M) | 766,1 | 970,3 | 1.195,4 | 870,3 |
+| Cobertura | 8,06 % | 10,20 % | 12,57 % | 9,15 % |
 
-## Estructura
+- **Benchmark.** La cobertura de Stage 1 y 2, de 7,3 %, es del mismo orden que la que provisionaba LendingClub como banco bajo CECL en 2021: 6,4 % de sus préstamos de consumo.
+- **Validación.** EAD en verde y el resto de los componentes en amarillo, sin ningún rojo (notebook 09).
+- **Reproducibilidad.** El pipeline reproduce la ECL al centavo en unos 3 minutos.
+
+## Arquitectura
 
 ```
 ifrs9-ecl-model/
-├── data/                 # no se versiona
-│   ├── raw/
-│   ├── interim/          # loans.parquet (salida de la ingesta)
-│   └── processed/
-├── notebooks/            # un notebook por etapa, formato tesina
-├── reports/              # schema_check.csv y tablas de resultados
+├── data/                     # no se versiona
+│   ├── raw/                  # CSV de Kaggle
+│   ├── external/             # escenarios de la Fed y desempleo de FRED
+│   ├── interim/              # loans.parquet (ingesta)
+│   ├── processed/            # salidas de los notebooks
+│   └── pipeline/             # salidas del pipeline reproducible
+├── docs/
+│   └── documentacion_modelo.md
+├── notebooks/                # un notebook por etapa, 01 a 09
 ├── src/ecl/
-│   ├── config.py         # rutas y parámetros
-│   └── data/
-│       ├── columns.py    # diccionario de columnas por rol (anti-leakage)
-│       ├── download.py   # descarga con kagglehub
-│       └── build_parquet.py  # CSV -> Parquet tipado con DuckDB
+│   ├── config.py             # rutas
+│   ├── data/                 # ingesta, diccionario de columnas, cohortes, macro
+│   ├── models/               # pd_12m, pd_lifetime, lgd, ead, satelite
+│   ├── staging.py            # SICR y stages
+│   ├── motor.py              # motor de ECL
+│   └── pipeline.py           # de la ingesta a la ECL, sin notebooks
 └── tests/
 ```
 
-## Cómo correrlo
+```mermaid
+flowchart LR
+    CSV[CSV de Lending Club] --> ING[loans.parquet]
+    ING --> DEV[loans_dev.parquet<br/>default y cohortes]
+    DEV --> PD12[PD 12m<br/>scorecard WOE + PIT]
+    PD12 --> PDL[PD lifetime<br/>hazards y reversión]
+    DEV --> LGD[LGD<br/>fractional logit]
+    DEV --> EAD[EAD<br/>4 cuotas impagas]
+    PDL --> STG[Staging<br/>SICR con FICO actual]
+    FED[Escenarios Fed y FRED] --> FL[Satélite y PD<br/>por escenario]
+    PDL --> FL
+    STG --> ECL[Motor de ECL]
+    FL --> ECL
+    LGD --> ECL
+    EAD --> ECL
+    ECL --> OUT[ecl_prestamo.parquet]
+```
 
-### 1. Credenciales de Kaggle
+## Cómo reproducirlo en Windows
 
-En [kaggle.com/settings/api](https://www.kaggle.com/settings/api), "Create New Token" muestra un código. kagglehub lo lee de cualquiera de estos lugares ([documentación](https://github.com/Kaggle/kagglehub#authenticate)):
+Requisitos: Python 3.10 o superior, unos 8 GB de RAM y 5 GB de disco.
 
-- Archivo `~/.kaggle/access_token` (en Windows, `C:\Users\<usuario>\.kaggle\access_token`, sin extensión). Desde PowerShell:
+**1. Entorno**
 
-  ```powershell
-  New-Item -ItemType Directory -Force "$HOME\.kaggle" | Out-Null
-  Set-Content -NoNewline -Path "$HOME\.kaggle\access_token" -Value "TU_TOKEN"
-  ```
-
-- Variable de entorno `KAGGLE_API_TOKEN`, o un *secret* de Colab con ese nombre.
-- Formato anterior: "Create Legacy API Key" descarga un `kaggle.json`, que va en `~/.kaggle/kaggle.json`.
-
-Con 8 GB de RAM la ingesta completa anda con `--memory-limit 4GB` y tarda un par de minutos.
-
-### 2. Instalar e ingerir
-
-```bash
+```powershell
 git clone https://github.com/nicolasmaibarra-code/ifrs9-ecl-model.git
 cd ifrs9-ecl-model
+python -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -e ".[modelado,dev]"
+```
+
+**2. Token de Kaggle**
+
+En [kaggle.com/settings/api](https://www.kaggle.com/settings/api), "Create New Token" muestra un código. Guardalo en `%USERPROFILE%\.kaggle\access_token`, sin extensión. Desde PowerShell, reemplazando `TU_TOKEN`:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.kaggle" | Out-Null
+Set-Content -NoNewline -Path "$HOME\.kaggle\access_token" -Value "TU_TOKEN"
+```
+
+También sirve la variable de entorno `KAGGLE_API_TOKEN`.
+
+**3. Ingesta**
+
+Descarga el dataset (más de 1 GB) y escribe `data/interim/loans.parquet`:
+
+```powershell
 python -m ecl.data.build_parquet --memory-limit 4GB
 ```
 
-La primera vez descarga el dataset (más de 1 GB) y escribe `data/interim/loans.parquet` y `reports/schema_check.csv`. Si ya tenés el CSV descargado: `python -m ecl.data.build_parquet --csv ruta/al/accepted_2007_to_2018Q4.csv.gz`.
+**4. Datos macro**
 
-En Colab:
+Escenarios de la Fed de 2019 y desempleo de FRED:
 
-```python
-!git clone https://github.com/nicolasmaibarra-code/ifrs9-ecl-model.git
-%cd ifrs9-ecl-model
-!pip install -q -e ".[modelado]"
-!python -m ecl.data.build_parquet --memory-limit 8GB
+```powershell
+python -c "from ecl.data import macro; macro.descargar()"
 ```
 
-### 3. Tests
+**5. Pipeline**
 
-```bash
+Corre de punta a punta y deja un log con los tiempos de cada paso en `pipeline.log`, dentro de la carpeta de salida:
+
+```powershell
+python -m ecl.pipeline --salida data/processed --sin-verificar
+```
+
+Con `--desde staging` se retoma desde un paso. Sin `--salida`, escribe en `data/pipeline` y verifica contra `data/processed`.
+
+**6. Tests**
+
+```powershell
 pytest
 ```
 
-## Diccionario de columnas
+## Notebooks
 
-`src/ecl/data/columns.py` clasifica cada columna según cuándo se observa:
+Cada notebook tiene formato de tesina: introducción, teoría antes de cada bloque de código, decisiones fechadas y conclusiones.
 
-- **originación**: lo que se sabía al otorgar el préstamo. Única fuente de features de la PD de originación.
-- **comportamiento**: estado a la fecha de reporte (mora, FICO actualizado, hardship). Insumo del staging.
-- **resultado**: pagos, recuperos y acuerdos posteriores. Insumo del target, la LGD y la EAD.
+| Notebook | Contenido |
+|---|---|
+| `01_default_y_cohortes` | Definición de default, fecha estimada, censura y cohortes |
+| `02_pd_12m` | Scorecard WOE y logística, validación OOT, recalibración PIT |
+| `03_pd_lifetime` | Hazards de default y prepago, escala PIT con reversión, backtesting |
+| `04_lgd` | LGD realizada, fractional logit, nivel reciente |
+| `05_ead` | Amortización, prepago parcial, cuotas impagas |
+| `06_staging` | FICO actual, PD actual, SICR, stages |
+| `07_forward_looking` | Satélite de desempleo, escenarios de la Fed |
+| `08_motor_ecl` | ECL por préstamo, stage y escenario, cura de Stage 3, waterfall, sensibilidades |
+| `09_validacion` | Semáforo por componente y registro de riesgos de modelo |
 
-Separarlas evita el error más común con Lending Club: entrenar la PD con `total_pymnt`, `recoveries` o `last_fico_range_*`, que ya contienen el resultado y dan AUC cercanos a 1.
+La documentación del modelo, con definiciones, fórmulas, decisiones y resultados, está en [`docs/documentacion_modelo.md`](docs/documentacion_modelo.md).
 
-## Limitaciones conocidas
+## Decisiones clave
 
-- El CSV de Kaggle es una foto a una fecha y no trae historia mensual de pagos. La fecha de default se estima a partir de `last_pymnt_d` y el staging usa el estado de mora y el FICO de esa foto. Es una aproximación a lo que haría un banco con su historia mensual.
-- Lending Club es una plataforma P2P de Estados Unidos: sirve como cartera de consumo de referencia, no representa a un banco argentino bajo normas BCRA.
-- El período cubre un solo ciclo económico, con poco volumen antes de 2012, lo que limita el modelo satélite macro.
+| Componente | Decisión |
+|---|---|
+| Default | Charge off, con fecha estimada como último pago + 5 meses |
+| PD 12m | Scorecard WOE sin grade ni tasa; nivel PIT con la tasa de 2017-04 a 2018-03 |
+| PD lifetime | PIT pleno 12 meses, reversión lineal al nivel largo hasta el mes 36 |
+| LGD | Fractional logit, al nivel de las cosechas 2015-2016 |
+| EAD | Saldo con 4 cuotas impagas |
+| SICR | PD lifetime 2x y 0,5 pp, con FICO actual (pendiente de mora temprana); 16-30 días a Stage 2 |
+| Forward-looking | Fed 2019, 60/30/10; β = 0,141; reemplazo por 36 meses |
+| Stage 3 | P(charge off) por flujos de mora; cura de 12,8 % en 31-120 días |
+
+## Limitaciones
+
+- **Sin historia mensual.** El dataset es una foto a marzo de 2019: la fecha de default se estima y no hay matriz de migración para validar el staging.
+- **Un solo ciclo económico**, sin recesión en la cartera reciente. El satélite macro es frágil.
+- **Supuestos que más pesan.** La PD actualizada por FICO se calibró con mora temprana, no con default; es la sensibilidad más grande, con −12,8 %.
+- **Tasa de descuento.** Es la del contrato, sin la comisión de originación.
+
+> **Aviso.** Lending Club es una plataforma de préstamos personales de EE.UU. y se usa como **proxy** de una cartera de consumo. No representa a un banco ni a la normativa del BCRA. Los niveles (LGD de 92 %, cobertura de 9 %) no se trasladan a otra entidad: lo transferible es la metodología, que habría que recalibrar con datos propios.
 
 ## Referencias
 
 - IFRS 9 *Financial Instruments*, sección 5.5 (Impairment): [ifrs.org](https://www.ifrs.org/issued-standards/list-of-standards/ifrs-9-financial-instruments/)
+- Fed, *2019 Supervisory Scenarios* (febrero de 2019).
 - Dataset: [Lending Club en Kaggle](https://www.kaggle.com/datasets/wordsforthewise/lending-club)
