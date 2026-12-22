@@ -28,3 +28,6 @@ Thumbs.db
 
 # Datos macroeconómicos descargados
 data/external/*
+
+# Salidas del pipeline reproducible
+data/pipeline/*
