@@ -34,8 +34,8 @@ ECL a marzo de 2019, con escenarios de la Fed de febrero de 2019 ponderados 60/3
 | ECL (USD M) | 766,1 | 970,3 | 1.195,4 | 870,3 |
 | Cobertura | 8,06 % | 10,20 % | 12,57 % | 9,15 % |
 
-- **Benchmark.** La cobertura de Stage 1 y 2, de 7,3 %, es del mismo orden que la que provisionaba LendingClub como banco bajo CECL en 2021: 6,4 % de sus préstamos de consumo.
-- **Validación.** EAD en verde y el resto de los componentes en amarillo, sin ningún rojo (notebook 09).
+- **Referencia externa.** La cobertura de Stage 1 y 2, de 7,3 %, no se compara de forma directa con el 6,4 % que provisionaba LendingClub como banco en 2021 sobre sus préstamos de consumo: CECL provisiona la pérdida de por vida de toda la cartera, y acá el Stage 1 es a 12 meses. Son, además, otra cartera y otra época.
+- **Validación.** EAD en verde y el resto de los componentes en amarillo (notebook 09). El amarillo de la LGD se mide después de recalibrarla sobre el test; antes, su error era apenas mayor que el de una constante. El nivel de la ECL no tiene validación independiente fuera de tiempo.
 - **Reproducibilidad.** El pipeline reproduce la ECL al centavo en unos 3 minutos.
 
 ## Arquitectura

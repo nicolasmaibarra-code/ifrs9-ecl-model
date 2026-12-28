@@ -190,7 +190,7 @@ Todas fueron tomadas por Nico. El motivo está en el notebook indicado.
 | 22/12/2026 | Staging con el método (c), pendiente de mora temprana | Mide el cambio de riesgo del mismo deudor, como pide la norma | 06 |
 | 22/12/2026 | Mora de 16 a 30 días completa a Stage 2; *Grace* sigue la regla general | Cerca del 78 % de los de 16-30 días termina en charge off | 06 |
 | 22/12/2026 | Escenarios de la Fed de febrero de 2019, ponderados 60/30/10 | Escenarios públicos y contemporáneos a la fecha de reporte | 07 |
-| 22/12/2026 | β central de 0,141, con rango de 0,09 a 0,22 como sensibilidad | El rango sale de sacar un año por vez | 07 |
+| 22/12/2026 | β central de 0,141, con rango de 0,09 a 0,22 como sensibilidad | El mínimo sale de sacar un año por vez (0,092, sin 2014) y el máximo, de estimar solo con 2012-2018 (0,218) | 07 |
 | 22/12/2026 | Reemplazo por 36 meses y después el nivel largo | Es más simple y transparente que combinar el escenario con la reversión | 07 |
 | 22/12/2026 | ECL de Stage 1 y 2 con la PD actualizada por FICO | Coherencia: la misma PD que decide el stage | 08 |
 | 22/12/2026 | Stage 3 con la probabilidad de charge off estimada por flujos de mora | Una parte de los préstamos con 31-120 días se cura | 08 |
@@ -235,17 +235,17 @@ El punto de partida usa la PD de largo plazo, la LGD sin el ajuste PIT, la EAD d
 
 - **Stage 3.** La P(charge off | 31-120) media es 87,2 % (rango de 79,3 % a 92,1 %), así que la tasa de cura es 12,8 %.
 - **Por grade.** La cobertura sube de 4,4 % en el grade A a 22,0 % en el G.
-- **Referencia.** LendingClub, ya como banco y bajo CECL, provisionaba en 2021 el 6,4 % de sus préstamos de consumo. Este modelo da 7,3 % para Stage 1 y 2.
+- **Referencia.** LendingClub, ya como banco y bajo CECL, provisionaba en 2021 el 6,4 % de sus préstamos de consumo. Este modelo da 7,3 % para Stage 1 y 2, pero no son comparables de forma directa: CECL es de por vida para toda la cartera y acá el Stage 1 es a 12 meses.
 
 ## 7. Validación (notebook 09)
 
-El semáforo de cada componente es el peor de sus criterios. Ningún criterio da rojo.
+El semáforo de cada componente es el peor de sus criterios. Ningún criterio da rojo, con una salvedad en la LGD: su mejora sobre una constante se mide después de recalibrarla al nivel del test. Antes de ese ajuste era de −0,2 % (RMSE de 0,0919 contra 0,0917, notebook 04), que con el mismo umbral sería rojo.
 
 | Componente | Semáforo | Criterios principales |
 |---|---|---|
 | PD 12m | Amarillo | Gini OOT de 0,351, contra 0,394 del grade; caída de 10 % desde train; PSI de 0,005; calibración fuera de la ventana de 0,96, sin deciles que subestimen |
-| PD lifetime | Amarillo | Backtesting de 1,10x a 36 meses y 1,16x a 60, conservador; PD 12m condicional fuera de tiempo de 6,01 % contra 6,11 % observado |
-| LGD | Amarillo | Mejora el RMSE de una constante en solo 0,17 %; el nivel está calibrado |
+| PD lifetime | Amarillo | Backtesting de 1,10x a 36 meses y 1,16x a 60, conservador; PD 12m condicional de 6,01 % contra 6,11 % observado, un control de coherencia dentro de la muestra |
+| LGD | Amarillo | Después de recalibrar, mejora el RMSE de una constante en solo 0,17 %; antes, −0,2 %. El nivel está calibrado sobre el mismo test |
 | EAD | Verde | La deuda real de los defaults es 1,006 a 1,021 veces la EAD con 4 cuotas impagas |
 | Staging | Amarillo | El Stage 2 crece de forma monótona con el grade; no hay matriz de migración |
 | Forward-looking | Amarillo | t de β de 2,3; sacar un año lo mueve entre 0,092 y 0,168 |
@@ -273,8 +273,8 @@ El registro completo, con 15 riesgos, está en la sección 10 del notebook 09. E
 
 1. **Sin historia mensual de pagos.** Obliga a estimar la fecha de default y deja sin matriz de migración ni backtesting del SICR.
 2. **Un solo ciclo macro.** La cartera de 2012 en adelante no vio una recesión.
-3. **Satélite frágil.** El signo de β es estable, pero su nivel no tanto.
-4. **Ventana PIT sin validación independiente.** La PD y la LGD se llevaron al nivel de la misma ventana con que se las evalúa.
+3. **Satélite frágil.** El signo esperado de β aparece solo si se incluye una tendencia lineal: con el desempleo solo es negativo (−0,137). Con la tendencia, el signo se mantiene al sacar un año por vez, pero el nivel cambia.
+4. **Ventana PIT sin validación independiente.** La PD y la LGD se llevaron al nivel de la misma ventana con que se las evalúa. La PD 12m condicional tampoco es una prueba independiente, porque los hazards se ajustan con los mismos préstamos.
 5. **PD actualizada calibrada con mora temprana**, porque no hay historia de FICO con default posterior.
 6. **Lending Club como proxy de un banco.** Es un solo prestamista de EE.UU. con préstamos sin garantía.
 
